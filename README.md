@@ -140,6 +140,10 @@ See [`doc/eval-notes.md`](doc/eval-notes.md) for how every eval is wired up for 
 
 ## Architecture summary
 
+<p align="center"><img src="doc/assets/architecture.png" width="100%" alt="BubblSpace MoE-0.9B-A0.2B architecture: tied embedding, 16 pre-norm transformer blocks (ZeroCenteredRMSNorm, GQA attention with 16 query and 4 KV heads, per-head QK-norm before RoPE and a sigmoid output gate; routed MoE FFN with 64 SwiGLU experts 1024-256-1024, FP32 softmax router, top-8 renormalized, no shared experts), final norm, tied LM head"></p>
+
+Not shown in the diagram: 49,164 of the 49,280 vocabulary rows are real tokens (the 116 padding rows are kept out of the softmax); in training, attention is causal and limited to the same document; RoPE base 1,000,000 since Phase 2.5b (10,000 before); the router adds a load-balance loss and a z-loss in training.
+
 | Component | Spec |
 |---|---|
 | Layers | 16, `d_model=1024` |
