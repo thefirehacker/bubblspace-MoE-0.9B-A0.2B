@@ -38,6 +38,57 @@ Token counts are cumulative. **Pretraining, supervised fine-tuning and a first R
 | Training logs (public W&B) | Phase 1 [goa8jk6e](https://forge.coreweave.com/wandb/firehacker/moe0-9b-a0-2b/runs/goa8jk6e) · Phase 2 [lec9ww5h](https://forge.coreweave.com/wandb/firehacker/moe0-9b-a0-2b/runs/lec9ww5h) · 2.5a [l2i2yoqf](https://forge.coreweave.com/wandb/firehacker/moe0-9b-a0-2b/runs/l2i2yoqf) · 2.5b [9be9emiq](https://forge.coreweave.com/wandb/firehacker/moe0-9b-a0-2b/runs/9be9emiq) · SFT run 01 [qq4dnyp4](https://forge.coreweave.com/wandb/firehacker/moe0-9b-a0-2b/runs/qq4dnyp4) · SFT run 02b [6dz3e9d5](https://forge.coreweave.com/wandb/firehacker/moe0-9b-a0-2b/runs/6dz3e9d5) · RL v1 [0qt8oyzz](https://forge.coreweave.com/wandb/firehacker/moe0-9b-a0-2b/runs/0qt8oyzz) |
 | License | [Apache 2.0](LICENSE) |
 
+## Chat format, system prompts and tools
+
+The model was trained on one plain-text chat format. Each turn is `<|im_start|>{role}\n{content}\n<|im_end|>`, with nothing between turns. To get a reply, end the prompt with `<|im_start|>assistant\n` and stop generating at `<|im_end|>` (or `<|endoftext|>`). The roles are `system` (optional), `user` and `assistant`; there is no separate tool role.
+
+**System prompt.** Optional: there is no default or required system prompt, and most of the chat training data had none. If you add one, keep it short and plain, for example "Answer in one sentence." We haven't measured how well the model follows long or persona-style system prompts. Without tools, it says it has no live data instead of making up times, prices or news.
+
+**Tools.** List them in the system turn as a JSON list inside `<tools>…</tools>`, after any system text. The model calls a tool with one `<tool_call>` block per call (several for parallel calls), each holding JSON with `name` and `arguments`. It usually writes a short `<think>…</think>` block first; strip it if you only want the call. Send each result back in a **user** turn wrapped in `<tool_response>…</tool_response>`, then generate again for the answer. When no tool fits, it answers directly.
+
+A full tool round, exactly as the model saw it in training:
+
+```text
+<|im_start|>system
+You are a helpful assistant.
+<tools>
+[{"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city", "parameters": {"type": "dict", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]
+</tools>
+<|im_end|><|im_start|>user
+What's the weather in Paris?
+<|im_end|><|im_start|>assistant
+<tool_call>
+{"name": "get_weather", "arguments": {"city": "Paris"}}
+</tool_call>
+<|im_end|><|im_start|>user
+<tool_response>
+{"temperature_c": 14, "condition": "light rain"}
+</tool_response>
+<|im_end|><|im_start|>assistant
+```
+
+The tokenizer's chat template renders this format. It doesn't read a `tools=` argument, so put the tools in the system message yourself:
+
+```python
+import json
+from transformers import AutoTokenizer
+
+tok = AutoTokenizer.from_pretrained("tokenizer")  # the tokenizer folder of the Hugging Face model repo
+tools = [{"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city",
+          "parameters": {"type": "dict", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]
+messages = [
+    {"role": "system", "content": "You are a helpful assistant.\n<tools>\n" + json.dumps(tools) + "\n</tools>"},
+    {"role": "user", "content": "What's the weather in Paris?"},
+]
+prompt = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+# After the model's <tool_call>, add it as an assistant message, then the result as
+# {"role": "user", "content": "<tool_response>\n" + json.dumps(result) + "\n</tool_response>"}
+```
+
+The model repo's `generate.py` builds the same prompt: `--system "..."` adds a system prompt, and `--tools tools.json` adds the `<tools>` block.
+
+**Decoding.** Use greedy decoding (the `generate.py` default, temperature 0); every benchmark in this README was run that way. Sampling at temperature 1.0 makes answers noticeably less reliable: for example, the model then refuses clearly harmful requests in 77% of samples, against 7 of 8 prompts with greedy decoding.
+
 ## Results
 
 **Phase 4 (RL v1) results**
