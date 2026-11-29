@@ -2,15 +2,24 @@
 gradients_lab.py  --  hands-on companion to the lesson
 "Gradients: from z = 2w to BubblSpace MoE-0.9B-A0.2B"
 
-Run it from the root of the bubblspace-MoE-0.9B-A0.2B repo:
+Run it from the root of the bubblspace-MoE-0.9B-A0.2B repo, with Python 3.10 or
+newer (tested with 3.11) and PyTorch:
 
-    python gradients_lab.py            # all labs
-    python gradients_lab.py 3 6        # only labs 3 and 6
-    python gradients_lab.py --json     # also write lab_results.json
+    PYTHONPATH=. python3 lab/gradients_lab.py           # all labs
+    PYTHONPATH=. python3 lab/gradients_lab.py 3 6       # only labs 3 and 6
+    PYTHONPATH=. python3 lab/gradients_lab.py --json    # also write lab_results.json
 
 Labs 1-5 and 8-9 need only PyTorch. Labs 6, 7, 10 and 11 import the real
 BubblSpace modules (src/model/...), so they check the lesson against the
-code that trained the model. Everything runs on CPU in well under a minute.
+code that trained the model. PYTHONPATH=. lets Python find src/, and running
+from the repo root lets lab 11 find configs/base.yaml. Everything runs on CPU
+in well under a minute.
+
+Python version: the model code uses `X | None` type hints, which need Python
+3.10+. macOS's built-in python3 (/usr/bin/python3) is 3.9 and fails in labs 10
+and 11 with "TypeError: unsupported operand type(s) for |". Check with
+`python3 --version`; if it says 3.9, call a newer one directly, e.g. a pyenv
+install: PYTHONPATH=. ~/.pyenv/versions/3.11.1/bin/python3 lab/gradients_lab.py
 """
 import json
 import math
@@ -488,6 +497,6 @@ if __name__ == "__main__":
         try:
             LABS[n]()
         except ImportError as e:
-            print(f"\nLAB {n} skipped: {e}  (run from the BubblSpace repo root)")
+            print(f"\nLAB {n} skipped: {e}  (run from the BubblSpace repo root with PYTHONPATH=.)")
     if "--json" in sys.argv:
         json.dump(RESULTS, open("lab_results.json", "w"), default=float)

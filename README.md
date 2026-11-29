@@ -395,6 +395,21 @@ pytest tests/
 
 `tests/test_moe_backends.py`'s `torch._grouped_mm` comparison is skipped automatically on machines without CUDA / that API.
 
+## Gradients lab
+
+[`lab/gradients_lab.py`](lab/gradients_lab.py) is a hands-on companion to the lesson "Gradients: from z = 2w to BubblSpace MoE-0.9B-A0.2B". It has 11 small labs that check each step by hand against PyTorch autograd: the chain rule on one weight, exploding and clipped training, the SiLU and SwiGLU-expert derivatives, RMSNorm's eps, RoPE's backward pass, QK-norm's ceiling on attention logits, vanishing and exploding gradients, a tiny BubblSpace built from the real `src/model/` code, and the total vs active parameter count. Everything runs on CPU in well under a minute.
+
+Run it from the repo root with **Python 3.10 or newer** (tested with 3.11) and PyTorch:
+
+```bash
+PYTHONPATH=. python3 lab/gradients_lab.py           # all labs
+PYTHONPATH=. python3 lab/gradients_lab.py 10        # one lab
+PYTHONPATH=. python3 lab/gradients_lab.py --json    # also write lab_results.json
+```
+
+- `PYTHONPATH=.` lets labs 6, 7, 10 and 11 import `src/`; running from the repo root lets lab 11 find `configs/base.yaml`.
+- **Python version:** the model code uses `X | None` type hints, which need Python 3.10+ (as `pyproject.toml` requires). macOS's built-in `python3` (`/usr/bin/python3`) is 3.9 and fails in labs 10 and 11 with `TypeError: unsupported operand type(s) for |`. Check with `python3 --version`; if it says 3.9, call a newer Python directly, for example a pyenv install: `PYTHONPATH=. ~/.pyenv/versions/3.11.1/bin/python3 lab/gradients_lab.py`.
+
 ## Project layout
 
 ```
@@ -412,6 +427,7 @@ benchmark/      per-checkpoint benchmark results (raw JSON + readable summary)
 doc/            design/implementation notes, including a full eval-harness walkthrough
 doc/storyboard/ chronological narrative of how this project was built
 tests/          CPU-feasible unit tests (param count, Muon math, MoE backend equivalence, tiny overfit wiring check)
+lab/            gradients_lab.py: hands-on gradient labs checked against autograd and the real model code
 ```
 
 Checkpoints and tokenized data live on the mounted persistent storage (`/lambda/nfs/h100-f1/...`), never in this repo. `bubblspace-tokenizer/` is the one data artifact that *is* committed (it's ≈3.4MB and defines the model's vocabulary, not training data).
