@@ -9,11 +9,17 @@ newer (tested with 3.11) and PyTorch:
     PYTHONPATH=. python3 lab/gradients_lab.py 3 6       # only labs 3 and 6
     PYTHONPATH=. python3 lab/gradients_lab.py --json    # also write lab_results.json
 
-Labs 1-5 and 8-9 need only PyTorch. Labs 6, 7, 10 and 11 import the real
+Labs 1-5 and 8-9 need only PyTorch. Labs 6, 7, 10, 11 and 12 import the real
 BubblSpace modules (src/model/...), so they check the lesson against the
 code that trained the model. PYTHONPATH=. lets Python find src/, and running
 from the repo root lets lab 11 find configs/base.yaml. Everything runs on CPU
 in well under a minute.
+
+Lab 12 has an optional part B that measures the published model. It runs only
+when BUBBL_WEIGHTS points to a downloaded model.safetensors (3.7 GB, about 6 GB
+of RAM, needs `pip install safetensors tokenizers`):
+
+    BUBBL_WEIGHTS=/path/to/model.safetensors PYTHONPATH=. python3 lab/gradients_lab.py 12
 
 Python version: the model code uses `X | None` type hints, which need Python
 3.10+. macOS's built-in python3 (/usr/bin/python3) is 3.9 and fails in labs 10
@@ -124,7 +130,7 @@ def lab3():
 
 # ---------------------------------------------------------------- LAB 4
 def lab4():
-    header(4, " MLP derivation, at BubblSpace expert size (1024 -> 256 -> 1024)")
+    header(4, "the handwritten MLP derivation, at BubblSpace expert size (1024 -> 256 -> 1024)")
     N, d, h = 32, 1024, 256
     dt = torch.float64
     X = torch.randn(N, d, dtype=dt, requires_grad=True)
@@ -488,7 +494,148 @@ def lab11():
     RESULTS["lab11"] = dict(n, total=total, active=active, flops=flops)
 
 
-LABS = {1: lab1, 2: lab2, 3: lab3, 4: lab4, 5: lab5, 6: lab6, 7: lab7, 8: lab8, 9: lab9, 10: lab10, 11: lab11}
+# ---------------------------------------------------------------- LAB 12
+def spread_stats(h):
+    """h: (positions, d). How evenly is each vector's size spread over its d dimensions?
+    participation = (sum h_i^2)^2 / sum h_i^4 : the number of dimensions that effectively
+    carry the vector. d if all |h_i| are equal, 1 if a single dimension carries everything,
+    about d/3 for bell-shaped (Gaussian) values."""
+    sq = h.pow(2)
+    part = (sq.sum(-1).pow(2) / sq.pow(2).sum(-1)).mean().item()
+    per_dim = h.abs().mean(0)                                  # mean |h_i| of each dimension
+    top = torch.topk(per_dim, 3)
+    energy = sq.mean(0)
+    top1_share = (energy.max() / energy.sum()).item()          # share of h's energy in the largest dimension
+    return part, top, (per_dim.max() / per_dim.median()).item(), top1_share
+
+
+def h_report(name, h, gains, E, targets=None):
+    """Compare measured h with the estimate from the final norm's gains (1 + w) alone, then
+    check how much of each logit is direction (cosine) and how much is row length."""
+    d = h.shape[-1]
+    measured = h.pow(2).mean(-1).sqrt()                        # RMS of h at each position
+    estimate = gains.pow(2).mean().sqrt().item()               # assumes energy is spread evenly
+    part, top, max_over_med, top1 = spread_stats(h)
+    print(f"  [{name}]")
+    print(f"    RMS of h: measured {measured.mean().item():.3f} (min {measured.min().item():.3f}, "
+          f"max {measured.max().item():.3f})   estimate from gains alone {estimate:.3f}   "
+          f"guaranteed range {gains.min().item():.3f} to {gains.max().item():.3f}")
+    print(f"    length of h: {h.norm(dim=-1).mean().item():.2f}")
+    print(f"    participation: {part:.0f} of {d} dimensions carry h  (even = {d}, bell-shaped = {d / 3:.0f}, one rogue dimension = 1)")
+    print(f"    largest dimensions by mean |h_i|: {top.indices.tolist()} = {[round(v, 2) for v in top.values.tolist()]}; "
+          f"largest / median = {max_over_med:.1f}; largest dimension holds {100 * top1:.1f}% of the energy")
+    out = dict(rms_measured=measured.mean().item(), rms_estimate=estimate, participation=part,
+               max_over_median=max_over_med, top1_share=top1)
+    if E is not None:
+        logits = h @ E.T                                       # (positions, vocab)
+        row_len = E.norm(dim=-1)
+        cos = logits / (h.norm(dim=-1, keepdim=True) * row_len)
+        ident = (logits - h.norm(dim=-1, keepdim=True) * row_len * cos).abs().max().item()
+        lc = torch.stack([torch.corrcoef(torch.stack([logits[i], cos[i]]))[0, 1] for i in range(len(h))]).mean().item()
+        ll = torch.stack([torch.corrcoef(torch.stack([logits[i], row_len]))[0, 1] for i in range(len(h))]).mean().item()
+        topc = cos.max(-1)
+        print(f"    logit = |h| * |E[k]| * cos: max difference {ident:.1e}   row length |E[k]|: "
+              f"min {row_len.min().item():.2f}, median {row_len.median().item():.2f}, max {row_len.max().item():.2f}")
+        print(f"    across the vocabulary, correlation of the logit with the cosine {lc:+.3f}, with the row length {ll:+.3f}")
+        print(f"    cosine between h and its top-scoring token: mean {topc.values.mean().item():.3f}")
+        out.update(corr_logit_cos=lc, corr_logit_len=ll, top_cos=topc.values.mean().item())
+        if targets is not None:
+            ct = cos.gather(1, targets[:, None]).squeeze(1)
+            rank1 = (logits.argmax(-1) == targets).float().mean().item()
+            gap = (cos.max(-1).values - ct)[logits.argmax(-1) != targets]
+            print(f"    cosine between h and the CORRECT next token: mean {ct.mean().item():.3f}; "
+                  f"correct token ranked first at {100 * rank1:.0f}% of positions"
+                  + (f"; when wrong, the winner's cosine is higher by {gap.mean().item():.3f} on average" if len(gap) else ""))
+            out.update(cos_correct=ct.mean().item(), top1_acc=rank1)
+    return out
+
+
+LAB12_TEXT = (
+    "The cat sat on the mat and looked out of the window. Outside, the rain had stopped and the "
+    "street was quiet. A gradient tells you how much the loss changes when one weight changes. "
+    "The capital of France is Paris, and the capital of India is New Delhi. In Python, a function "
+    "is defined with the def keyword, and a list is written with square brackets. Water boils at "
+    "one hundred degrees Celsius at sea level. She opened the book, read the first page, and smiled."
+)
+
+
+def lab12():
+    header(12, "how big is h really, and how evenly is it spread? (estimate vs measurement)")
+    import os
+    from src.model.transformer import Transformer
+
+    def final_h(model, idx):
+        """Run the model and capture h = the output of final_norm (the vector the LM head reads)."""
+        grabbed = {}
+        hook = model.final_norm.register_forward_hook(lambda m, i, o: grabbed.update(h=o.detach()))
+        with torch.no_grad():
+            model(idx)
+        hook.remove()
+        return grabbed["h"].reshape(-1, grabbed["h"].shape[-1]).double()
+
+    # ---- part A: the method, on a tiny BubblSpace built from the real src/model code ----------
+    print("part A: tiny BubblSpace (4 layers, d = 64). The final norm's gains 1 + w are set to a")
+    print("        spread of 2.35 to 4.43, the range read from the published model's final_norm.w.")
+    cfg = tiny_cfg()
+    model = Transformer(cfg).eval()
+    with torch.no_grad():
+        model.final_norm.w.copy_(torch.linspace(1.35, 3.43, cfg.d_model)[torch.randperm(cfg.d_model)])
+    gains = (1 + model.final_norm.w.detach()).double()
+    idx = torch.randint(0, cfg.vocab_size, (4, 64))
+    E = model.embed.weight.detach().double()
+    res = {"tiny": h_report("tiny model, ordinary input", final_h(model, idx), gains, E)}
+    print("    (this tiny model is untrained: with a tied embedding, h still points mostly at the row of the")
+    print("     token it just read, which is why the top cosine is near 1. A trained model is part B.)")
+
+    # the same final norm, fed a vector with ONE oversized ("rogue") dimension, placed where the gain is largest
+    x = torch.randn(256, cfg.d_model)
+    j = int(gains.argmax())
+    x[:, j] *= 30
+    with torch.no_grad():
+        h_rogue = model.final_norm(x).double()
+    res["rogue"] = h_report(f"same norm, input with one rogue dimension (dim {j}, 30x)", h_rogue, gains, None)
+    print("  reading: when the energy is spread evenly the estimate from the gains is close; when a")
+    print("           few dimensions carry most of it, the measured RMS moves towards their gain.")
+
+    # ---- part B: the published model, if its weights are on this machine ------------------------
+    weights = os.environ.get("BUBBL_WEIGHTS")
+    if not weights:
+        print("\npart B not run: real weights not given. To measure the published model, download")
+        print("  model.safetensors and training_config.yaml from")
+        print("  huggingface.co/TheFireHacker/bubblspace-moe0.9b-a0.2b (3.7 GB) and run:")
+        print("  BUBBL_WEIGHTS=/path/to/model.safetensors PYTHONPATH=. python3 lab/gradients_lab.py 12")
+        print("  (needs: pip install safetensors tokenizers; about 6 GB of RAM; CPU is enough)")
+        RESULTS["lab12"] = res
+        return
+
+    from safetensors.torch import load_file
+    from tokenizers import Tokenizer
+    from src.config import load_config
+    beside = os.path.join(os.path.dirname(os.path.abspath(weights)), "training_config.yaml")
+    cfg_path = os.environ.get("BUBBL_CONFIG") or (beside if os.path.exists(beside) else "configs/phase25b.yaml")
+    print(f"\npart B: published weights {weights}\n        config {cfg_path}")
+    rcfg = load_config(cfg_path)
+    rcfg.model.moe.backend = "fallback"                        # plain matmuls, works on CPU
+    rcfg.model.max_seq_len = 512                               # only sizes the RoPE table; the text is short
+    real = Transformer(rcfg.model).eval()
+    real.load_state_dict(load_file(weights))
+    tok = Tokenizer.from_file("bubblspace-tokenizer/tokenizer.json")
+    ids = torch.tensor([tok.encode(LAB12_TEXT).ids])
+    real_vocab = 49164 if rcfg.model.vocab_size == 49280 else rcfg.model.vocab_size   # drop the padding rows
+    h = final_h(real, ids)[:-1]                                # position t predicts token t + 1
+    targets = ids[0, 1:]
+    gains = (1 + real.final_norm.w.detach()).double()
+    E = real.embed.weight.detach().double()[:real_vocab]
+    print(f"        {ids.shape[1]} tokens of text, {len(h)} predictions, {real_vocab} real tokens in the vocabulary")
+    res["real"] = h_report("published model, real text", h, gains, E, targets)
+    logits = h @ E.T
+    ce = F.cross_entropy(logits, targets).item()
+    print(f"    cross-entropy on this text {ce:.3f} (perplexity {math.exp(ce):.1f})")
+    res["real"]["ce"] = ce
+    RESULTS["lab12"] = res
+
+
+LABS = {1: lab1, 2: lab2, 3: lab3, 4: lab4, 5: lab5, 6: lab6, 7: lab7, 8: lab8, 9: lab9, 10: lab10, 11: lab11, 12: lab12}
 
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("--")]

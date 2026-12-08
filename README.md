@@ -397,7 +397,7 @@ pytest tests/
 
 ## Gradients lab
 
-[`lab/gradients_lab.py`](lab/gradients_lab.py) is a hands-on companion to the lesson "Gradients: from z = 2w to BubblSpace MoE-0.9B-A0.2B". It has 11 small labs that check each step by hand against PyTorch autograd: the chain rule on one weight, exploding and clipped training, the SiLU and SwiGLU-expert derivatives, RMSNorm's eps, RoPE's backward pass, QK-norm's ceiling on attention logits, vanishing and exploding gradients, a tiny BubblSpace built from the real `src/model/` code, and the total vs active parameter count. Everything runs on CPU in well under a minute.
+[`lab/gradients_lab.py`](lab/gradients_lab.py) is a hands-on companion to the lesson "Gradients: from z = 2w to BubblSpace MoE-0.9B-A0.2B". It has 12 small labs that check each step by hand against PyTorch autograd: the chain rule on one weight, exploding and clipped training, the SiLU and SwiGLU-expert derivatives, RMSNorm's eps, RoPE's backward pass, QK-norm's ceiling on attention logits, vanishing and exploding gradients, a tiny BubblSpace built from the real `src/model/` code, the total vs active parameter count, and how large and how evenly spread the final vector `h` is (estimate from the final norm's gains vs a measured forward pass). Everything runs on CPU in well under a minute.
 
 Run it from the repo root with **Python 3.10 or newer** (tested with 3.11) and PyTorch:
 
@@ -407,7 +407,8 @@ PYTHONPATH=. python3 lab/gradients_lab.py 10        # one lab
 PYTHONPATH=. python3 lab/gradients_lab.py --json    # also write lab_results.json
 ```
 
-- `PYTHONPATH=.` lets labs 6, 7, 10 and 11 import `src/`; running from the repo root lets lab 11 find `configs/base.yaml`.
+- `PYTHONPATH=.` lets labs 6, 7, 10, 11 and 12 import `src/`; running from the repo root lets lab 11 find `configs/base.yaml`.
+- **Lab 12, part B (optional):** measures `h` on the published model. It runs only when `BUBBL_WEIGHTS` points to a downloaded `model.safetensors` (3.7 GB, about 6 GB of RAM, needs `pip install safetensors tokenizers`): `BUBBL_WEIGHTS=/path/to/model.safetensors PYTHONPATH=. python3 lab/gradients_lab.py 12`. Keep `training_config.yaml` from the same Hugging Face repo next to the weights, or set `BUBBL_CONFIG`.
 - **Python version:** the model code uses `X | None` type hints, which need Python 3.10+ (as `pyproject.toml` requires). macOS's built-in `python3` (`/usr/bin/python3`) is 3.9 and fails in labs 10 and 11 with `TypeError: unsupported operand type(s) for |`. Check with `python3 --version`; if it says 3.9, call a newer Python directly, for example a pyenv install: `PYTHONPATH=. ~/.pyenv/versions/3.11.1/bin/python3 lab/gradients_lab.py`.
 
 ## Project layout
