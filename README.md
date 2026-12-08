@@ -38,6 +38,57 @@ Token counts are cumulative. **Pretraining, supervised fine-tuning and a first R
 | Training logs (public W&B) | Phase 1 [goa8jk6e](https://forge.coreweave.com/wandb/firehacker/moe0-9b-a0-2b/runs/goa8jk6e) · Phase 2 [lec9ww5h](https://forge.coreweave.com/wandb/firehacker/moe0-9b-a0-2b/runs/lec9ww5h) · 2.5a [l2i2yoqf](https://forge.coreweave.com/wandb/firehacker/moe0-9b-a0-2b/runs/l2i2yoqf) · 2.5b [9be9emiq](https://forge.coreweave.com/wandb/firehacker/moe0-9b-a0-2b/runs/9be9emiq) · SFT run 01 [qq4dnyp4](https://forge.coreweave.com/wandb/firehacker/moe0-9b-a0-2b/runs/qq4dnyp4) · SFT run 02b [6dz3e9d5](https://forge.coreweave.com/wandb/firehacker/moe0-9b-a0-2b/runs/6dz3e9d5) · RL v1 [0qt8oyzz](https://forge.coreweave.com/wandb/firehacker/moe0-9b-a0-2b/runs/0qt8oyzz) |
 | License | [Apache 2.0](LICENSE) |
 
+## Chat format, system prompts and tools
+
+The model was trained on one plain-text chat format. Each turn is `<|im_start|>{role}\n{content}\n<|im_end|>`, with nothing between turns. To get a reply, end the prompt with `<|im_start|>assistant\n` and stop generating at `<|im_end|>` (or `<|endoftext|>`). The roles are `system` (optional), `user` and `assistant`; there is no separate tool role.
+
+**System prompt.** Optional: there is no default or required system prompt, and most of the chat training data had none. If you add one, keep it short and plain, for example "Answer in one sentence." We haven't measured how well the model follows long or persona-style system prompts. Without tools, it says it has no live data instead of making up times, prices or news.
+
+**Tools.** List them in the system turn as a JSON list inside `<tools>…</tools>`, after any system text. The model calls a tool with one `<tool_call>` block per call (several for parallel calls), each holding JSON with `name` and `arguments`. It usually writes a short `<think>…</think>` block first; strip it if you only want the call. Send each result back in a **user** turn wrapped in `<tool_response>…</tool_response>`, then generate again for the answer. When no tool fits, it answers directly.
+
+A full tool round, exactly as the model saw it in training:
+
+```text
+<|im_start|>system
+You are a helpful assistant.
+<tools>
+[{"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city", "parameters": {"type": "dict", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]
+</tools>
+<|im_end|><|im_start|>user
+What's the weather in Paris?
+<|im_end|><|im_start|>assistant
+<tool_call>
+{"name": "get_weather", "arguments": {"city": "Paris"}}
+</tool_call>
+<|im_end|><|im_start|>user
+<tool_response>
+{"temperature_c": 14, "condition": "light rain"}
+</tool_response>
+<|im_end|><|im_start|>assistant
+```
+
+The tokenizer's chat template renders this format. It doesn't read a `tools=` argument, so put the tools in the system message yourself:
+
+```python
+import json
+from transformers import AutoTokenizer
+
+tok = AutoTokenizer.from_pretrained("tokenizer")  # the tokenizer folder of the Hugging Face model repo
+tools = [{"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city",
+          "parameters": {"type": "dict", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]
+messages = [
+    {"role": "system", "content": "You are a helpful assistant.\n<tools>\n" + json.dumps(tools) + "\n</tools>"},
+    {"role": "user", "content": "What's the weather in Paris?"},
+]
+prompt = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+# After the model's <tool_call>, add it as an assistant message, then the result as
+# {"role": "user", "content": "<tool_response>\n" + json.dumps(result) + "\n</tool_response>"}
+```
+
+The model repo's `generate.py` builds the same prompt: `--system "..."` adds a system prompt, and `--tools tools.json` adds the `<tools>` block.
+
+**Decoding.** Use greedy decoding (the `generate.py` default, temperature 0); every benchmark in this README was run that way. Sampling at temperature 1.0 makes answers noticeably less reliable: for example, the model then refuses clearly harmful requests in 77% of samples, against 7 of 8 prompts with greedy decoding.
+
 ## Results
 
 **Phase 4 (RL v1) results**
@@ -344,6 +395,22 @@ pytest tests/
 
 `tests/test_moe_backends.py`'s `torch._grouped_mm` comparison is skipped automatically on machines without CUDA / that API.
 
+## Gradients lab
+
+[`lab/gradients_lab.py`](lab/gradients_lab.py) is a hands-on companion to the lesson "Gradients: from z = 2w to BubblSpace MoE-0.9B-A0.2B". It has 12 small labs that check each step by hand against PyTorch autograd: the chain rule on one weight, exploding and clipped training, the SiLU and SwiGLU-expert derivatives, RMSNorm's eps, RoPE's backward pass, QK-norm's ceiling on attention logits, vanishing and exploding gradients, a tiny BubblSpace built from the real `src/model/` code, the total vs active parameter count, and how large and how evenly spread the final vector `h` is (estimate from the final norm's gains vs a measured forward pass). Everything runs on CPU in well under a minute.
+
+Run it from the repo root with **Python 3.10 or newer** (tested with 3.11) and PyTorch:
+
+```bash
+PYTHONPATH=. python3 lab/gradients_lab.py           # all labs
+PYTHONPATH=. python3 lab/gradients_lab.py 10        # one lab
+PYTHONPATH=. python3 lab/gradients_lab.py --json    # also write lab_results.json
+```
+
+- `PYTHONPATH=.` lets labs 6, 7, 10, 11 and 12 import `src/`; running from the repo root lets lab 11 find `configs/base.yaml`.
+- **Lab 12, part B (optional):** measures `h` on the published model. It runs only when `BUBBL_WEIGHTS` points to a downloaded `model.safetensors` (3.7 GB, about 6 GB of RAM, needs `pip install safetensors tokenizers`): `BUBBL_WEIGHTS=/path/to/model.safetensors PYTHONPATH=. python3 lab/gradients_lab.py 12`. Keep `training_config.yaml` from the same Hugging Face repo next to the weights, or set `BUBBL_CONFIG`.
+- **Python version:** the model code uses `X | None` type hints, which need Python 3.10+ (as `pyproject.toml` requires). macOS's built-in `python3` (`/usr/bin/python3`) is 3.9 and fails in labs 10 and 11 with `TypeError: unsupported operand type(s) for |`. Check with `python3 --version`; if it says 3.9, call a newer Python directly, for example a pyenv install: `PYTHONPATH=. ~/.pyenv/versions/3.11.1/bin/python3 lab/gradients_lab.py`.
+
 ## Project layout
 
 ```
@@ -361,6 +428,7 @@ benchmark/      per-checkpoint benchmark results (raw JSON + readable summary)
 doc/            design/implementation notes, including a full eval-harness walkthrough
 doc/storyboard/ chronological narrative of how this project was built
 tests/          CPU-feasible unit tests (param count, Muon math, MoE backend equivalence, tiny overfit wiring check)
+lab/            gradients_lab.py: hands-on gradient labs checked against autograd and the real model code
 ```
 
 Checkpoints and tokenized data live on the mounted persistent storage (`/lambda/nfs/h100-f1/...`), never in this repo. `bubblspace-tokenizer/` is the one data artifact that *is* committed (it's ≈3.4MB and defines the model's vocabulary, not training data).
